@@ -363,7 +363,7 @@ class SessionManager {
     switch (evt.kind) {
       case 'status':
         room.translatorConnected = evt.connected;
-        this._sendHost(room, { type: 'status', engine: 'openai', connected: evt.connected, live: Boolean(room.host), reason: evt.reason });
+        this._sendHost(room, { type: 'status', engine: 'openai', connected: evt.connected, live: Boolean(room.host), reason: evt.reason, detail: evt.detail });
         this._broadcast(room, { type: 'service', engine: 'openai', connected: evt.connected });
         break;
       case 'error': // OpenAI reports most problems without closing the session
