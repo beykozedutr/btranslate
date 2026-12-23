@@ -1,4 +1,4 @@
-import { getToken, type Direction, type Settings } from './api';
+import { getToken, type Direction, type Engine, type Settings } from './api';
 
 /**
  * Live broadcast controller (framework-free, React subscribes to it).
@@ -24,8 +24,11 @@ export interface BroadcastState {
   running: boolean;          // user pressed start and hasn't stopped
   live: boolean;             // server confirmed + capture running
   statusText: string;
-  engine: 'deepl' | 'openai';
+  engine: Engine;            // engine of the running broadcast, else the selected one
+  selectedEngine: Engine | null; // chosen in Settings (null = not loaded yet)
+  engines: Settings['engines'];
   translator: TranslatorState;
+  translatorReason: string;  // why the engine is down ('' = no known problem)
   participants: number;
   level: number;             // 0..100 input level
   monitoring: boolean;
@@ -42,6 +45,21 @@ const DEFAULT_DIRECTIONS: Direction[] = [
   { id: 'en-tr', source: 'en', target: 'tr', label: 'İngilizce → Türkçe' },
 ];
 const SENTENCE_END = /[.!?…]["'’”)\]]?\s*$/;
+
+export const ENGINE_NAMES: Record<Engine, string> = { deepl: 'DeepL', openai: 'OpenAI' };
+
+/** Plain-language cause and fix for an engine that isn't working. */
+export function problemText(engine: Engine, reason: string): string {
+  const name = ENGINE_NAMES[engine];
+  const env = engine === 'openai' ? 'OPENAI_API_KEY' : 'DEEPL_API_KEY';
+  switch (reason) {
+    case 'no_key': return `${name} seçili ama sunucudaki .env dosyasında ${env} boş. Anahtarı ekleyip servisi yeniden başlatın.`;
+    case 'auth': return `${name} API anahtarı kabul edilmedi. .env dosyasındaki ${env} değerini kontrol edip servisi yeniden başlatın.`;
+    case 'quota': return `${name} kullanım limiti veya bakiyesi doldu. ${name} hesabınızın faturalandırma sayfasını kontrol edin.`;
+    case 'model': return `${name} hesabınızın gerçek zamanlı çeviri modeline erişimi yok.`;
+    default: return `${name} sunucusuna ulaşılamıyor.`;
+  }
+}
 
 // Minimal Web Speech API typings (not in lib.dom for all TS versions).
 interface SRAlternative { transcript: string }
@@ -109,8 +127,8 @@ export class BroadcastController {
       if (i >= 0) directionIndex = i;
     } catch { /* ignore */ }
     this.state = {
-      running: false, live: false, statusText: 'Yayına hazır', engine: 'deepl',
-      translator: 'unknown', participants: 0, level: 0, monitoring: false,
+      running: false, live: false, statusText: 'Yayına hazır', engine: 'deepl', selectedEngine: null, engines: undefined,
+      translator: 'unknown', translatorReason: '', participants: 0, level: 0, monitoring: false,
       mics: [], micId, directions: DEFAULT_DIRECTIONS, directionIndex,
     };
     navigator.mediaDevices?.addEventListener?.('devicechange', () => { void this.refreshMics(); });
@@ -126,6 +144,14 @@ export class BroadcastController {
 
   // ── configuration ─────────────────────────────────────────────────────
   setFlushConfig(cfg: FlushCfg) { this.flush = cfg; }
+
+  /** The engine saved in Settings. A running broadcast keeps its own until restarted. */
+  setEngineConfig(cfg: Pick<Settings, 'voice_engine' | 'engines'>) {
+    this.set({
+      selectedEngine: cfg.voice_engine, engines: cfg.engines,
+      ...(this.state.running ? {} : { engine: cfg.voice_engine }),
+    });
+  }
 
   setDirections(list: Direction[]) {
     if (!list.length) return;
@@ -155,7 +181,7 @@ export class BroadcastController {
     this.manualStop = false;
     this.captureStarted = false;
     this.retry = 0;
-    this.set({ running: true, statusText: 'Bağlanıyor…' });
+    this.set({ running: true, statusText: 'Bağlanıyor…', translator: 'unknown', translatorReason: '' });
     this.openSocket();
   }
 
@@ -184,19 +210,41 @@ export class BroadcastController {
         case 'participants':
           this.set({ participants: Number(m.count) || 0 });
           break;
-        case 'config':
-          this.set({ engine: m.engine === 'openai' ? 'openai' : 'deepl' });
+        case 'config': {
+          const engine: Engine = m.engine === 'openai' ? 'openai' : 'deepl';
+          // Reconnected and the engine changed meanwhile: the other engine needs other input.
+          if (this.captureStarted && engine !== this.state.engine) {
+            this.stopRecognition();
+            this.stopAudioCapture();
+            this.captureStarted = false;
+          }
+          this.set({ engine, selectedEngine: engine, translator: 'unknown', translatorReason: '' });
           if (typeof m.title === 'string' && m.title) this.onServerTitle(m.title);
           this.startCapture();
           break;
+        }
         case 'status':
         case 'service':
-          if (typeof m.connected === 'boolean') this.set({ translator: m.connected ? 'connected' : 'disconnected' });
+          if (typeof m.connected === 'boolean') {
+            this.set({
+              translator: m.connected ? 'connected' : 'disconnected',
+              translatorReason: m.connected ? '' : problemText(this.state.engine, String(m.reason || '')),
+            });
+          } else if (typeof m.detail === 'string') {
+            this.set({ translatorReason: `OpenAI hata bildirdi: ${m.detail}` });
+          }
           break;
         case 'reconnecting':
           this.set({ translator: 'reconnecting' });
           break;
         case 'error':
+          if (m.code === 'engine_unavailable') {
+            const engine: Engine = m.engine === 'openai' ? 'openai' : 'deepl';
+            const text = problemText(engine, String(m.reason || ''));
+            this.stop('Yayın başlatılamadı');
+            this.set({ engine, selectedEngine: engine, translator: 'disconnected', translatorReason: text });
+            this.onToast(text, 'error');
+          }
           if (m.code === 'start_failed') { this.onToast('Yayın başlatılamadı (sunucu hatası). Tekrar deneyin.', 'error'); this.stop(); }
           break;
         default:
@@ -241,7 +289,7 @@ export class BroadcastController {
       try { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'stop' })); } catch { /* ignore */ }
       ws.close();
     }
-    this.set({ running: false, live: false, statusText, translator: 'unknown', level: 0 });
+    this.set({ running: false, live: false, statusText, translator: 'unknown', translatorReason: '', level: 0, engine: this.state.selectedEngine || this.state.engine });
   }
 
   // ── capture ───────────────────────────────────────────────────────────

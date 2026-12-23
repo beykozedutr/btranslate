@@ -4,9 +4,9 @@ import { Button } from '@/components/base/buttons/button';
 import { Input } from '@/components/base/input/input';
 import { Select, SelectItem } from '@/components/base/select/select';
 import { Switch } from '@/components/base/switch/switch';
-import { apiJson, jsonBody, type Settings, type SsoConfig } from '@/lib/api';
+import { apiJson, jsonBody, type Engine, type Settings, type SsoConfig } from '@/lib/api';
 import { Chip } from '@/components/base/badges/chip';
-import { broadcast } from '@/lib/broadcast';
+import { broadcast, ENGINE_NAMES, problemText } from '@/lib/broadcast';
 import { Card, CardHeader, Dialog, useToast } from '../ui';
 
 const DEFAULTS: Settings = { voice_engine: 'deepl', flush_on_punctuation: true, max_words: 12, silence_ms: 500 };
@@ -27,15 +27,36 @@ export function SettingsView() {
   };
 
   useEffect(() => {
-    apiJson<Settings>('/api/settings').then(apply).catch(() => toast('Ayarlar yüklenemedi', 'error'));
+    apiJson<Settings>('/api/settings').then((cfg) => { apply(cfg); broadcast.setEngineConfig(cfg); }).catch(() => toast('Ayarlar yüklenemedi', 'error'));
   }, [toast]);
+
+  // The engine is saved as soon as it is picked, without touching unsaved edits below.
+  const chooseEngine = async (engine: Engine) => {
+    if (!s || engine === s.voice_engine) return;
+    const previous = s.voice_engine;
+    setS({ ...s, voice_engine: engine });
+    setSaving(true);
+    try {
+      const cfg = await apiJson<Settings>('/api/settings', jsonBody({ voice_engine: engine }, 'PUT'));
+      setS((cur) => cur && { ...cur, voice_engine: cfg.voice_engine, engines: cfg.engines });
+      broadcast.setEngineConfig(cfg);
+      toast(`Çeviri motoru ${ENGINE_NAMES[cfg.voice_engine]} olarak kaydedildi`, 'success');
+    } catch (err) {
+      setS((cur) => cur && { ...cur, voice_engine: previous });
+      toast(err instanceof Error ? err.message : 'Kaydedilemedi', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const save = async () => {
     if (!s) return;
     setSaving(true);
     try {
       const body = { ...s, max_words: parseInt(maxWords, 10) || 0, silence_ms: parseInt(silence, 10) || 500 };
-      apply(await apiJson<Settings>('/api/settings', jsonBody(body, 'PUT')));
+      const cfg = await apiJson<Settings>('/api/settings', jsonBody(body, 'PUT'));
+      apply(cfg);
+      broadcast.setEngineConfig(cfg);
       toast('Ayarlar kaydedildi', 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Kaydedilemedi', 'error');
@@ -49,18 +70,21 @@ export function SettingsView() {
   return (
     <div className="flex max-w-3xl flex-col gap-4">
       <Card>
-        <CardHeader title="Çeviri Motoru" description="Sesli konuşmanın nasıl işleneceğini seçin. Değişiklik, sonraki yayın başlatıldığında geçerli olur." />
+        <CardHeader title="Çeviri Motoru" description="Sesli konuşmanın nasıl işleneceğini seçin. Seçim hemen kaydedilir ve sonraki yayın başlatıldığında geçerli olur." />
         <div className="flex flex-col gap-1.5">
           <span className="text-body-medium text-text-primary">Motor</span>
-          <Select aria-label="Motor" selectedKey={s.voice_engine} className="max-w-md"
-            onSelectionChange={(k) => setS({ ...s, voice_engine: k === 'openai' ? 'openai' : 'deepl' })}>
+          <Select aria-label="Motor" selectedKey={s.voice_engine} className="max-w-md" isDisabled={saving}
+            onSelectionChange={(k) => void chooseEngine(k === 'openai' ? 'openai' : 'deepl')}>
             <SelectItem id="deepl">DeepL (tarayıcı tanıma + metin çeviri) — varsayılan</SelectItem>
             <SelectItem id="openai">OpenAI realtime (sunucu ses çevirisi)</SelectItem>
           </Select>
+          {s.engines && !s.engines[s.voice_engine].ready && (
+            <p role="alert" className="text-body-2-regular text-text-error-primary">{problemText(s.voice_engine, 'no_key')}</p>
+          )}
         </div>
         <ul className="mt-4 flex list-disc flex-col gap-1.5 ps-5 text-body-2-regular text-text-secondary">
           <li><b className="text-text-primary">DeepL:</b> Konuşma tanıma host tarayıcısında (Chrome/Edge). Katılımcı sesi cihazın kendi TTS’i ile.</li>
-          <li><b className="text-text-primary">OpenAI:</b> Ses sunucuda çevrilir; çevrilmiş gerçek ses katılımcıya akıtılır (mobilde de çalışır). Kaynak dili otomatik algılar. OPENAI_API_KEY gerekir; dakika başı ücretlidir.</li>
+          <li><b className="text-text-primary">OpenAI:</b> Ses sunucuda çevrilir; çevrilmiş gerçek ses katılımcıya akıtılır (mobilde de çalışır). Kaynak dili otomatik algılar. Yalnızca Türkçe → İngilizce için uygundur; Türkçe çıktı resmî olarak desteklenmez. OPENAI_API_KEY gerekir; dakika başı ücretlidir.</li>
         </ul>
       </Card>
 
@@ -79,7 +103,7 @@ export function SettingsView() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => void save()} disabled={saving}>Kaydet</Button>
-            <Button variant="secondary" onClick={() => apply({ ...DEFAULTS, voice_engine: s.voice_engine })}>Varsayılana dön</Button>
+            <Button variant="secondary" onClick={() => apply({ ...DEFAULTS, voice_engine: s.voice_engine, engines: s.engines })}>Varsayılana dön</Button>
           </div>
           <p className="text-caption-1-regular text-text-tertiary">Bu ayarlar sunucuda saklanır ve tüm yayın ekranlarına uygulanır.</p>
         </div>

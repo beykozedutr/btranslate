@@ -10,7 +10,7 @@ import { SegmentedControl, SegmentedControlItem } from '@/components/base/segmen
 import { StatusDot } from '@/components/base/badges/status-dot';
 import { cx } from '@/utils/cx';
 import { apiJson, download, jsonBody, type Direction, type Settings } from '@/lib/api';
-import { broadcast, EVENT_CODE } from '@/lib/broadcast';
+import { broadcast, ENGINE_NAMES, EVENT_CODE, problemText } from '@/lib/broadcast';
 import { localDay } from '@/lib/format';
 import { Card, CardHeader, useToast } from '../ui';
 
@@ -44,11 +44,14 @@ export function BroadcastView() {
       .then((d) => { if (Array.isArray(d.directions)) broadcast.setDirections(d.directions); })
       .catch(() => {});
     apiJson<Settings>('/api/settings')
-      .then((s) => broadcast.setFlushConfig({
-        flush_on_punctuation: s.flush_on_punctuation !== false,
-        max_words: Math.max(0, Number(s.max_words) || 0),
-        silence_ms: Math.min(5000, Math.max(200, Number(s.silence_ms) || 500)),
-      }))
+      .then((s) => {
+        broadcast.setEngineConfig(s);
+        broadcast.setFlushConfig({
+          flush_on_punctuation: s.flush_on_punctuation !== false,
+          max_words: Math.max(0, Number(s.max_words) || 0),
+          silence_ms: Math.min(5000, Math.max(200, Number(s.silence_ms) || 500)),
+        });
+      })
       .catch(() => {});
     void broadcast.refreshMics();
     return () => broadcast.stopMonitor();
@@ -80,6 +83,17 @@ export function BroadcastView() {
     setHasSession(false);
   };
 
+  // One line saying what needs attention with the engine, most urgent first.
+  const target = b.directions[b.directionIndex]?.target;
+  const status = b.engines?.[b.engine];
+  const notice = b.translatorReason
+    || (b.running && b.selectedEngine && b.selectedEngine !== b.engine
+      ? `Ayarlarda ${ENGINE_NAMES[b.selectedEngine]} seçili. Bu yayın ${ENGINE_NAMES[b.engine]} ile sürüyor; geçmek için yayını durdurup yeniden başlatın.`
+      : !b.running && status && !status.ready ? problemText(b.engine, 'no_key')
+        : b.engine === 'openai' && status && target && !status.targets.includes(target)
+          ? 'OpenAI’nin çeviri modeli Türkçe çıktıyı resmî olarak desteklemiyor. İngilizce → Türkçe için Ayarlar’dan DeepL motorunu seçin.'
+          : '');
+
   if (!hasSession) {
     return (
       <Card className="max-w-xl">
@@ -100,7 +114,9 @@ export function BroadcastView() {
       <Card>
         <CardHeader
           title="Yayın Kontrolü"
-          description={<>Konuşma tanıma için bu sayfayı <b>Chrome</b> veya <b>Edge</b>’de açın.</>}
+          description={b.engine === 'openai'
+            ? <>Çeviri motoru: <b>OpenAI</b>. Ses sunucuda çevrilir, her tarayıcı kullanılabilir.</>
+            : <>Çeviri motoru: <b>DeepL</b>. Konuşma tanıma için bu sayfayı <b>Chrome</b> veya <b>Edge</b>’de açın.</>}
         />
         <div className="flex flex-col gap-5">
           <div className="flex flex-col gap-1.5">
@@ -121,7 +137,9 @@ export function BroadcastView() {
               </Button>
             </div>
             <span className="text-caption-1-regular text-text-tertiary">
-              Seçim OpenAI motorunda ve test ölçerinde geçerlidir; DeepL motoru işletim sistemi varsayılan mikrofonunu kullanır.
+              {b.engine === 'openai'
+                ? 'Yayında seçtiğiniz mikrofon kullanılır.'
+                : 'Seçim yalnızca test ölçerinde geçerlidir; DeepL motoru işletim sisteminin varsayılan mikrofonunu kullanır.'}
             </span>
           </div>
 
@@ -141,6 +159,7 @@ export function BroadcastView() {
             </span>
             <TranslatorStatus engine={b.engine} state={b.translator} />
           </div>
+          {notice && <p role="status" className="rounded-xl bg-background-tertiary-default px-3 py-2 text-body-2-regular text-text-primary">{notice}</p>}
 
           {b.running ? (
             <Button variant="danger" leadingIcon={RiStopCircleLine} onClick={() => broadcast.stop()} className="h-11">Yayını Durdur</Button>
@@ -187,7 +206,7 @@ function DirectionPicker({ directions, index }: { directions: Direction[]; index
 }
 
 function TranslatorStatus({ engine, state }: { engine: 'deepl' | 'openai'; state: string }) {
-  const name = engine === 'openai' ? 'OpenAI' : 'DeepL';
+  const name = ENGINE_NAMES[engine];
   const label = state === 'connected' ? 'Aktif' : state === 'reconnecting' ? 'Yeniden bağlanıyor…' : state === 'disconnected' ? 'Pasif' : 'Bekleniyor';
   return (
     <span className={cx(

@@ -98,16 +98,18 @@ async function translate(text, source, target, { timeoutMs = 5000, retries = 0 }
   }
 }
 
-/** Lightweight connectivity/auth check used to report DeepL status. */
+/** Lightweight connectivity/auth check used to report DeepL status: { ok, reason }. */
 async function verify() {
-  if (!config.deepl.apiKey) return false;
+  if (!config.deepl.apiKey) return { ok: false, reason: 'no_key' };
   try {
     await translate('merhaba', 'tr', 'en');
     logger.info('DeepL connected (text API verified)');
-    return true;
+    return { ok: true };
   } catch (e) {
     logger.error('DeepL text API verification failed', e);
-    return false;
+    const reason = e.status === 401 || e.status === 403 ? 'auth'
+      : e.status === 429 || e.status === 456 ? 'quota' : 'network';
+    return { ok: false, reason };
   }
 }
 

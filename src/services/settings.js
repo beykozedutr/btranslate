@@ -1,6 +1,8 @@
 'use strict';
 
 const db = require('../config/database');
+const config = require('../config');
+const { LANGUAGES } = require('../config/languages');
 
 /**
  * Application settings (key/value in the `settings` table), with defaults and
@@ -63,4 +65,13 @@ async function setMany(patch) {
   return getAll();
 }
 
-module.exports = { getAll, setMany, DEFAULTS };
+/** Which engines this server can actually run (never exposes the keys). */
+function engineStatus() {
+  const codes = Object.keys(LANGUAGES);
+  return {
+    deepl: { ready: Boolean(config.deepl.apiKey), targets: codes },
+    openai: { ready: Boolean(config.openai.apiKey), targets: codes.filter((c) => LANGUAGES[c].openaiOutput) },
+  };
+}
+
+module.exports = { engineStatus, getAll, setMany, DEFAULTS };
