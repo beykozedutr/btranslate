@@ -49,7 +49,7 @@ const SENTENCE_END = /[.!?…]["'’”)\]]?\s*$/;
 export const ENGINE_NAMES: Record<Engine, string> = { deepl: 'DeepL', openai: 'OpenAI' };
 
 /** Plain-language cause and fix for an engine that isn't working. */
-export function problemText(engine: Engine, reason: string): string {
+export function problemText(engine: Engine, reason: string, detail = ''): string {
   const name = ENGINE_NAMES[engine];
   const env = engine === 'openai' ? 'OPENAI_API_KEY' : 'DEEPL_API_KEY';
   switch (reason) {
@@ -57,7 +57,8 @@ export function problemText(engine: Engine, reason: string): string {
     case 'auth': return `${name} API anahtarı kabul edilmedi. .env dosyasındaki ${env} değerini kontrol edip servisi yeniden başlatın.`;
     case 'quota': return `${name} kullanım limiti veya bakiyesi doldu. ${name} hesabınızın faturalandırma sayfasını kontrol edin.`;
     case 'model': return `${name} hesabınızın gerçek zamanlı çeviri modeline erişimi yok.`;
-    default: return `${name} sunucusuna ulaşılamıyor.`;
+    case 'closed': return `${name} bağlantıyı kapattı: ${detail || 'neden belirtilmedi'}`;
+    default: return `${name} sunucusuna ulaşılamıyor${detail ? ` (${detail})` : ''}. Sunucunun internete çıkışını kontrol edin.`;
   }
 }
 
@@ -228,7 +229,7 @@ export class BroadcastController {
           if (typeof m.connected === 'boolean') {
             this.set({
               translator: m.connected ? 'connected' : 'disconnected',
-              translatorReason: m.connected ? '' : problemText(this.state.engine, String(m.reason || '')),
+              translatorReason: m.connected ? '' : problemText(this.state.engine, String(m.reason || ''), String(m.detail || '')),
             });
           } else if (typeof m.detail === 'string') {
             this.set({ translatorReason: `OpenAI hata bildirdi: ${m.detail}` });
