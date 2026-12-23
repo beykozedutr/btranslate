@@ -265,6 +265,7 @@ See [`.env.example`](.env.example). Key variables:
 | `SSO_EMAIL_DOMAIN` | Email domain allowed for Google sign-in (default `beykoz.edu.tr`). |
 | `DEEPL_API_KEY` | **Server-only.** Never sent to the browser. Free keys (`…:fx`) auto-use api-free.deepl.com. |
 | `DEEPL_API_URL` | Optional REST base override (proxy). Auto-detected when empty. |
+| `OPENAI_API_KEY` | **Server-only.** Required when Settings → engine is OpenAI; without it a broadcast refuses to start (it never falls back to DeepL). OpenAI does not list Turkish as an output language, so use it for TR → EN and DeepL for EN → TR. |
 | `ENABLE_TRANSLATED_AUDIO` | `true`/`false` — offer spoken translation (browser TTS). |
 | `FILTER_MIN_CHARS` / `FILTER_MIN_WORDS` | Reject too-short final segments. |
 | `WS_MAX_CONNECTIONS_PER_IP` | WebSocket connections per client address (default 300 — a campus can share one NAT IP). |

@@ -22,6 +22,7 @@ const logsRoutes = require('./routes/logs');
 const settingsRoutes = require('./routes/settings');
 const systemRoutes = require('./routes/system');
 const logStore = require('./services/logStore');
+const settings = require('./services/settings');
 const { syncEnvAdmin } = require('./services/envAdmin');
 
 const app = express();
@@ -209,6 +210,12 @@ async function start() {
   if (!config.deepl.apiKey) {
     logger.warn('DEEPL_API_KEY is empty — running without live translation until it is set.');
   }
+
+  settings.getAll().then((s) => {
+    if (s.voice_engine === 'openai' && !config.openai.apiKey) {
+      logger.warn('Voice engine is set to OpenAI but OPENAI_API_KEY is empty in .env — broadcasts cannot start.');
+    }
+  });
 
   server.on('error', (e) => {
     logger.error(`HTTP server error (${config.host}:${config.port})`, e);

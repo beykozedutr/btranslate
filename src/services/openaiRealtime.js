@@ -14,20 +14,33 @@ const logger = require('../utils/logger');
  *   - Connect: wss://api.openai.com/v1/realtime/translations?model=<model>
  *     Header: Authorization: Bearer <OPENAI_API_KEY>
  *   - Configure: { type:'session.update', session:{ audio:{
- *       input:{ noise_reduction:{ type:'near_field' } },
- *       output:{ language:<targetLang> } } } }
+ *       input:{ transcription:{ model:'gpt-realtime-whisper' },
+ *               noise_reduction:{ type:'near_field' } },
+ *       output:{ language:<targetLang code, e.g. 'en'> } } } }
+ *     (source transcript deltas are only sent when transcription is set)
  *   - Send audio: { type:'session.input_audio_buffer.append', audio:<base64 PCM16> }
  *   - Receive: session.input_transcript.delta (source text),
  *              session.output_transcript.delta (translated text),
  *              session.output_audio.delta (translated audio, base64 PCM16 24kHz)
  *
  * Emitted events via onEvent:
- *   { kind:'status', connected }  { kind:'reconnecting' }
+ *   { kind:'status', connected, reason? }  { kind:'reconnecting' }
+ *     reason: 'no_key' | 'auth' | 'model' | 'quota' | 'network'
  *   { kind:'transcript', text }   (source language)
  *   { kind:'translation', text }  (target language)
  *   { kind:'audio', base64 }      (translated speech)
  *   { kind:'error', message }
  */
+const TRANSCRIBE_MODEL = 'gpt-realtime-whisper';
+
+/** Why OpenAI refused the WebSocket handshake. */
+function handshakeReason(status) {
+  if (status === 401) return 'auth';
+  if (status === 403 || status === 404) return 'model';
+  if (status === 429) return 'quota';
+  return 'network';
+}
+
 class OpenAIRealtimeSession {
   constructor({ source, target, onEvent }) {
     this.source = source;
@@ -38,6 +51,7 @@ class OpenAIRealtimeSession {
     this.closedByUs = false;
     this.reconnectAttempts = 0;
     this.reconnectTimer = null;
+    this.failure = null; // why the current attempt failed
   }
 
   get enabled() {
@@ -52,7 +66,7 @@ class OpenAIRealtimeSession {
   start() {
     if (!this.enabled) {
       logger.warn('OPENAI_API_KEY not set — OpenAI realtime engine unavailable.');
-      this.onEvent({ kind: 'status', connected: false });
+      this.onEvent({ kind: 'status', connected: false, reason: 'no_key' });
       return;
     }
     this.closedByUs = false;
@@ -61,6 +75,7 @@ class OpenAIRealtimeSession {
 
   _connect() {
     if (this.closedByUs) return;
+    this.failure = null;
     let ws;
     try {
       ws = new WebSocket(this._url(), {
@@ -81,8 +96,11 @@ class OpenAIRealtimeSession {
           type: 'session.update',
           session: {
             audio: {
-              input: { noise_reduction: { type: 'near_field' } },
-              output: { language: LANGUAGES[this.target]?.labelEn || this.target },
+              input: {
+                transcription: { model: TRANSCRIBE_MODEL },
+                noise_reduction: { type: 'near_field' },
+              },
+              output: { language: LANGUAGES[this.target]?.code || this.target },
             },
           },
         }));
@@ -111,24 +129,31 @@ class OpenAIRealtimeSession {
       }
     });
 
+    // With this listener attached, ws leaves closing the socket to us; without
+    // terminate() there would be no 'close' event, so no status and no retry.
     ws.on('unexpected-response', (req, res) => {
+      this.failure = handshakeReason(res.statusCode);
       let body = '';
       res.on('data', (c) => { if (body.length < 500) body += c.toString(); });
       res.on('end', () => {
         logger.error(`OpenAI realtime handshake rejected: HTTP ${res.statusCode}` + (body ? ` — ${body.slice(0, 300)}` : ''));
+        ws.terminate();
       });
     });
 
     ws.on('error', (err) => {
+      if (this.failure) return; // rejected handshake, already logged
       logger.error(`OpenAI realtime error (${this._url()})`, err);
-      this.onEvent({ kind: 'error', message: 'openai_ws_error' });
+      this.failure = 'network';
     });
 
     ws.on('close', (code) => {
       this.connected = false;
       logger.info(`OpenAI realtime disconnected (${this.source}->${this.target}) code=${code}`);
-      this.onEvent({ kind: 'status', connected: false });
-      if (!this.closedByUs) this._scheduleReconnect();
+      const reason = this.failure || 'network';
+      this.onEvent({ kind: 'status', connected: false, reason });
+      // A bad key or an unavailable model needs an admin, not another attempt.
+      if (!this.closedByUs && reason !== 'auth' && reason !== 'model') this._scheduleReconnect();
     });
   }
 

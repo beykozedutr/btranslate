@@ -125,8 +125,11 @@ export interface User {
 export interface DayCount { day: string; count: number; }
 export interface HistoryRow { time: string; original: string; translation: string; source: string; target: string; }
 export interface LogRow { id: number; level: string; message: string; created_at: string; }
+export type Engine = 'deepl' | 'openai';
 export interface Settings {
-  voice_engine: 'deepl' | 'openai';
+  voice_engine: Engine;
+  /** What this server can run: key present, and languages it can translate into. */
+  engines?: Record<Engine, { ready: boolean; targets: string[] }>;
   flush_on_punctuation: boolean;
   max_words: number;
   silence_ms: number;

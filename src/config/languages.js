@@ -6,10 +6,12 @@
  * Adding a new language is a one-line change here — nothing is hardcoded to
  * two languages anywhere else in the codebase. `deeplCode` maps our internal
  * code to whatever code the DeepL Voice API expects for that language.
+ * `openaiOutput`: whether OpenAI lists it as an output language of
+ * gpt-realtime-translate (Turkish is an input language only).
  */
 const LANGUAGES = {
-  tr: { code: 'tr', deeplCode: 'TR', label: 'Türkçe', labelEn: 'Turkish', flag: '🇹🇷', rtl: false },
-  en: { code: 'en', deeplCode: 'EN', label: 'English', labelEn: 'English', flag: '🇬🇧', rtl: false },
+  tr: { code: 'tr', deeplCode: 'TR', label: 'Türkçe', labelEn: 'Turkish', flag: '🇹🇷', rtl: false, openaiOutput: false },
+  en: { code: 'en', deeplCode: 'EN', label: 'English', labelEn: 'English', flag: '🇬🇧', rtl: false, openaiOutput: true },
 };
 
 // Supported translation directions (source -> target). Toggled by the host.

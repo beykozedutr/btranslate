@@ -130,6 +130,17 @@ class SessionManager {
     const dir = resolveDirection(source, target);
     if (!dir) throw new Error('Unsupported translation direction');
 
+    // The admin's engine choice is binding: if it can't run, say so instead of
+    // quietly broadcasting with the other engine.
+    const cfg = await settings.getAll();
+    if (ws.readyState !== 1) return null; // host left meanwhile
+    const engine = cfg.voice_engine === 'openai' ? 'openai' : 'deepl';
+    if (engine === 'openai' && !config.openai.apiKey) {
+      logger.warn(`Broadcast refused on ${eventCode}: OpenAI is selected in Settings but OPENAI_API_KEY is empty in .env`);
+      this._send(ws, { type: 'error', code: 'engine_unavailable', engine, reason: 'no_key' });
+      return null;
+    }
+
     const room = this._room(eventCode);
     if (room.host && room.host !== ws) {
       // A newer host connection takes over (e.g. the host reloaded, or a
@@ -160,11 +171,7 @@ class SessionManager {
     });
     if (room.host !== ws) return null;
 
-    // Decide the voice engine from admin settings (falls back to deepl).
-    const cfg = await settings.getAll();
-    if (room.host !== ws) return null; // host left / was replaced meanwhile
-    const wantOpenai = cfg.voice_engine === 'openai' && Boolean(config.openai.apiKey);
-    room.engine = wantOpenai ? 'openai' : 'deepl';
+    room.engine = engine;
     room.serverAudio = room.engine === 'openai';
 
     logger.info(`Session started: ${eventCode} (${source}->${target}) engine=${room.engine}`);
@@ -185,10 +192,10 @@ class SessionManager {
       this._ensureOpenai(room);
     } else {
       this._stopOpenai(room);
-      deeplText.verify().then((ok) => {
+      deeplText.verify().then(({ ok, reason }) => {
         if (room.host !== ws) return;
         room.translatorConnected = ok;
-        this._sendHost(room, { type: 'status', engine: 'deepl', connected: ok, live: true });
+        this._sendHost(room, { type: 'status', engine: 'deepl', connected: ok, live: true, reason });
         this._broadcast(room, { type: 'service', engine: 'deepl', connected: ok });
       });
     }
@@ -356,8 +363,11 @@ class SessionManager {
     switch (evt.kind) {
       case 'status':
         room.translatorConnected = evt.connected;
-        this._sendHost(room, { type: 'status', engine: 'openai', connected: evt.connected, live: Boolean(room.host) });
+        this._sendHost(room, { type: 'status', engine: 'openai', connected: evt.connected, live: Boolean(room.host), reason: evt.reason });
         this._broadcast(room, { type: 'service', engine: 'openai', connected: evt.connected });
+        break;
+      case 'error': // OpenAI reports most problems without closing the session
+        this._sendHost(room, { type: 'status', engine: 'openai', detail: String(evt.message).slice(0, 300) });
         break;
       case 'reconnecting':
         this._sendHost(room, { type: 'reconnecting' });
